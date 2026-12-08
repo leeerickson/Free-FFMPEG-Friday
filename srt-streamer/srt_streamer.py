@@ -642,12 +642,18 @@ def parse_avfoundation(text):
 SCAN_LOG = []  # human-readable summary of the last device scan (shown in the app's log)
 
 
-def enumerate_sources(ff):
-    """Return (video_sources, audio_sources, notes). Each source is a dict with a 'label'."""
+def enumerate_sources(ff, progress=None):
+    """Return (video_sources, audio_sources, notes). Each source is a dict with a 'label'.
+
+    progress(kind, text), if given, is called as each part of the scan starts (kind is
+    "video" or "audio"), for the startup screen.
+    """
     video, audio, notes = [], [], []
     SCAN_LOG.clear()
+    say = progress or (lambda kind, text: None)
 
     if SYSTEM == "Windows":
+        say("video", "looking for screens…")
         filters = run_quiet([ff, "-hide_banner", "-filters"])
         has_dda = bool(re.search(r"^\s*\S+\s+ddagrab\s", filters, re.M))
         covered = set()
@@ -671,6 +677,7 @@ def enumerate_sources(ff):
         if not has_dda:
             notes.append("This FFmpeg has no ddagrab (GPU screen capture, FFmpeg 6.0+). GDI capture "
                          "can fail when monitors use different display scaling. Updating FFmpeg is recommended.")
+        say("video", "cameras & capture cards…")
         listing = run_quiet([ff, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
                             timeout=25)
         v, a = parse_dshow(listing)
@@ -682,6 +689,7 @@ def enumerate_sources(ff):
             SCAN_LOG.append("DirectShow listing output: " + (" | ".join(tail) or "(nothing)"))
         names = set()
         for flow, label, loopback in (("out", "Computer sound", True), ("in", "Input", False)):
+            say("audio", "speakers & headphones…" if flow == "out" else "microphones & inputs…")
             try:
                 devs = wasapi_output_devices() if flow == "out" else wasapi_input_devices()
             except Exception as e:
@@ -702,6 +710,7 @@ def enumerate_sources(ff):
                      "USB video devices (webcams, capture cards) appear under Video source.")
 
     elif SYSTEM == "Darwin":
+        say("video", "screens & cameras…")
         v, a = parse_avfoundation(run_quiet([ff, "-hide_banner", "-f", "avfoundation",
                                              "-list_devices", "true", "-i", ""]))
         for idx, name in v:
@@ -718,6 +727,7 @@ def enumerate_sources(ff):
         if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
             notes.append("Wayland session detected: x11grab only sees XWayland windows. "
                          "Log in with an X11/Xorg session for full-screen capture.")
+        say("video", "looking for screens…")
         xr = run_quiet(["xrandr", "--listmonitors"]) if shutil.which("xrandr") else ""
         for line in xr.splitlines():
             m = re.search(r"(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)\s+(\S+)\s*$", line)
@@ -726,6 +736,7 @@ def enumerate_sources(ff):
                 video.append({"label": f"Screen {name}  ({w}x{h} at {x},{y})", "type": "x11grab",
                               "display": display, "x": x, "y": y, "w": w, "h": h})
         video.append({"label": f"Entire display {display}", "type": "x11grab", "display": display})
+        say("video", "cameras & capture devices…")
         for dev in sorted(os.listdir("/dev")) if os.path.isdir("/dev") else []:
             if re.fullmatch(r"video\d+", dev):
                 name, sysdir = dev, f"/sys/class/video4linux/{dev}"
@@ -739,6 +750,7 @@ def enumerate_sources(ff):
                     pass
                 video.append({"label": f"Video device: {name} (/dev/{dev})", "type": "v4l2",
                               "device": f"/dev/{dev}"})
+        say("audio", "audio devices…")
         if shutil.which("pactl"):
             for line in run_quiet(["pactl", "list", "short", "sources"]).splitlines():
                 parts = line.split("\t")
@@ -1763,6 +1775,107 @@ class Meter(tk.Canvas):
         self.tag_raise("grid")
 
 
+def asset_path(name):
+    """A file from assets/: inside the exe bundle, or next to this script."""
+    for base in (getattr(sys, "_MEIPASS", None), os.path.dirname(os.path.abspath(__file__))):
+        if base and os.path.isfile(os.path.join(base, "assets", name)):
+            return os.path.join(base, "assets", name)
+    return None
+
+
+class SplashScreen(tk.Toplevel):
+    """Startup screen: the splash artwork with a live checklist of what's being opened.
+
+    In the Windows exe, the bootloader shows the same artwork while the exe unpacks; this window
+    replaces it (closing the bootloader's) as soon as the app's code is running.
+    """
+    W, H = 560, 400
+    STEPS = (("start", "Starting up"), ("ui", "Building the interface"),
+             ("ffmpeg", "Checking FFmpeg and SRT support"), ("video", "Finding screens and video devices"),
+             ("audio", "Finding audio devices"))
+    SPIN = "◐◓◑◒"
+
+    def __init__(self, root, fonts):
+        super().__init__(root)
+        self.withdraw()
+        self.overrideredirect(True)
+        try:
+            self.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        W, H = self.W, self.H
+        self.geometry(f"{W}x{H}+{(self.winfo_screenwidth() - W) // 2}+{(self.winfo_screenheight() - H) // 2}")
+        self.cv = tk.Canvas(self, width=W, height=H, highlightthickness=0, bd=0, bg=C["bg"])
+        self.cv.pack()
+        self.img = None
+        path = asset_path("splash.png")
+        if path:
+            try:
+                self.img = tk.PhotoImage(file=path)
+                self.cv.create_image(0, 0, anchor="nw", image=self.img)
+            except tk.TclError:
+                self.img = None
+        if not self.img:  # artwork missing: draw a plain version
+            self.cv.create_rectangle(0, 0, W - 1, H - 1, outline=C["border"])
+            self.cv.create_rectangle(1, 1, W - 2, 4, fill=C["accent"], outline="")
+            self.cv.create_text(40, 70, text=APP_NAME, anchor="w", fill=C["text"], font=fonts.title)
+        # Replace the "Opening…" panel of the artwork with the live checklist.
+        round_rect(self.cv, 40, 196, W - 40, H - 40, 10, fill=C["panel"], outline=C["border"])
+        self.items, self.state = {}, {}
+        y = 216
+        for key, label in self.STEPS:
+            icon = self.cv.create_text(66, y, text="○", fill=C["faint"], font=fonts.bold)
+            text = self.cv.create_text(84, y, text=label, anchor="w", fill=C["muted"], font=fonts.small)
+            detail = self.cv.create_text(W - 64, y, text="", anchor="e", fill=C["faint"], font=fonts.small)
+            self.items[key], self.state[key] = (icon, text, detail), "pending"
+            y += 22
+        round_rect(self.cv, 64, 332, W - 64, 338, 3, fill=C["border"], outline=C["border"])
+        self.bar = self.cv.create_rectangle(64, 332, 64, 338, fill=C["accent"], outline="")
+        self._spin_i = 0
+        self.set("start", "done")
+        self.deiconify()
+        self.lift()
+        self.update()
+        self.after(120, self._spin)
+        try:  # close the exe bootloader's splash (only exists in the packaged app)
+            import pyi_splash
+            pyi_splash.close()
+        except Exception:
+            pass
+
+    def set(self, key, state, detail=None):
+        """state: pending | active | done | fail."""
+        if key not in self.items or not self.winfo_exists():
+            return
+        self.state[key] = state
+        icon, text, det = self.items[key]
+        glyph, color = {"pending": ("○", C["faint"]), "active": (self.SPIN[self._spin_i], C["accent"]),
+                        "done": ("✓", C["ok"]), "fail": ("✕", C["live"])}[state]
+        self.cv.itemconfigure(icon, text=glyph, fill=color)
+        self.cv.itemconfigure(text, fill=C["muted"] if state == "pending" else C["text"])
+        if detail is not None:
+            self.cv.itemconfigure(det, text=detail[:30], fill=C["live"] if state == "fail" else C["muted"])
+        weight = {"pending": 0.0, "active": 0.4, "done": 1.0, "fail": 1.0}
+        frac = sum(weight[v] for v in self.state.values()) / len(self.state)
+        self.cv.coords(self.bar, 64, 332, 64 + (self.W - 128) * frac, 338)
+        self.update_idletasks()
+
+    def _spin(self):
+        if not self.winfo_exists():
+            return
+        self._spin_i = (self._spin_i + 1) % len(self.SPIN)
+        for key, st in self.state.items():
+            if st == "active":
+                self.cv.itemconfigure(self.items[key][0], text=self.SPIN[self._spin_i])
+        self.after(120, self._spin)
+
+    def close(self):
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+
+
 class BandwidthGraph(tk.Canvas):
     """Network send rate over time (area), the configured target (dashed) and red ticks where
     SRT reported lost or dropped packets."""
@@ -1829,6 +1942,9 @@ class App(tk.Tk):
             self.iconphoto(True, self.icon)
         except tk.TclError:
             self.icon = None
+        self.splash = SplashScreen(self, self.fonts)
+        self.splash.set("ui", "active")
+        self._startup_pending = {"devices", "ffmpeg"}
 
         self.cfg = load_config()
         self.video_map, self.audio_map = {}, {"None": None}
@@ -1867,11 +1983,31 @@ class App(tk.Tk):
         self._update_controls()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind_all("<Control-Return>", lambda e: self.toggle_live())
-        self.deiconify()
-        self._dark_titlebar()
+        self.splash.set("ui", "done")
+        self.splash.set("ffmpeg", "active", "checking…")
+        self.splash.set("video", "active", "starting…")
         self.after(40, self._tick)
         self.refresh_devices()
         self.check_ffmpeg(show=False)
+        self.after(30000, self._finish_startup)  # never keep the window hidden for long
+
+    def _startup_done(self, part):
+        self._startup_pending.discard(part)
+        if not self._startup_pending and self.splash:
+            self.after(400, self._finish_startup)  # let the finished checklist show for a moment
+
+    def _finish_startup(self):
+        if not self.splash:
+            return
+        self.splash.close()
+        self.splash = None
+        self.deiconify()
+        self._dark_titlebar()
+        self.lift()
+        try:
+            self.focus_force()
+        except tk.TclError:
+            pass
 
     def S(self, px):
         return int(round(px * self.k))
@@ -2577,7 +2713,10 @@ class App(tk.Tk):
     def refresh_devices(self):
         self.notes.set("Scanning devices…")
         ff = self.vars["ffmpeg"].get() or "ffmpeg"
-        threading.Thread(target=lambda: self.q.put(("devices", enumerate_sources(ff))), daemon=True).start()
+        def scan():
+            found = enumerate_sources(ff, progress=lambda kind, text: self.q.put(("scan_progress", (kind, text))))
+            self.q.put(("devices", found))
+        threading.Thread(target=scan, daemon=True).start()
 
     def check_ffmpeg(self, show):
         ff = self.vars["ffmpeg"].get() or "ffmpeg"
@@ -2590,6 +2729,10 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _apply_devices(self, video, audio, notes):
+        if self.splash:
+            self.splash.set("video", "done" if video else "fail", f"{len(video)} found")
+            self.splash.set("audio", "done", f"{len(audio)} found" if audio else "none found")
+            self._startup_done("devices")
         self.video_map = {v["label"]: v for v in video}
         self.audio_map = {"None": None}
         self.audio_map.update({a["label"]: a for a in audio})
@@ -2606,6 +2749,14 @@ class App(tk.Tk):
         self._on_settings_changed()
 
     def _apply_ffcheck(self, info, show):
+        if self.splash:
+            if not info["ok"]:
+                self.splash.set("ffmpeg", "fail", "FFmpeg not found")
+            else:
+                ver = info["version"].replace("ffmpeg version ", "").split("-")[0].split(" ")[0]
+                self.splash.set("ffmpeg", "done" if info["srt"] else "fail",
+                                f"FFmpeg {ver}" + ("" if info["srt"] else " · no SRT"))
+            self._startup_done("ffmpeg")
         if not info["ok"]:
             self.ff_status.set("✕  FFmpeg not found. Set its location in Advanced.")
             self.ff_lbl.configure(fg="#ff8589")
@@ -3052,6 +3203,12 @@ class App(tk.Tk):
                     self._on_proc_exit(*payload)
                 elif kind == "devices":
                     self._apply_devices(*payload)
+                elif kind == "scan_progress":
+                    if self.splash:
+                        part, text = payload
+                        if part == "audio" and self.splash.state.get("video") == "active":
+                            self.splash.set("video", "done")
+                        self.splash.set(part, "active", text)
                 elif kind == "ffcheck":
                     self._apply_ffcheck(*payload)
                 elif kind == "srt_stats":

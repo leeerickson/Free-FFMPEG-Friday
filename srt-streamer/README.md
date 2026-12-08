@@ -26,6 +26,8 @@ Grab `SRT-Streamer-Windows-x64.zip` from the repo's **Releases** page. Unzip it 
 - **Receiver settings:** a ready-to-copy URL for the receiving end.
 - **The exact FFmpeg command** shown and copyable, plus a log drawer with plain-language error hints.
 
+- **Startup screen:** shows the app is opening and lists each startup task as it runs: building the interface, checking FFmpeg and SRT support, finding screens, video and audio devices. The Windows exe shows it the moment it starts, while it unpacks.
+
 Shortcut: Ctrl+Enter starts or ends the stream.
 
 ## Run from source

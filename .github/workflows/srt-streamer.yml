@@ -176,6 +176,8 @@ jobs:
             --distpath dist-stats --workpath build-stats `
             --name "SRT Streamer" `
             --icon assets/icon.ico `
+            --splash assets/splash.png `
+            --add-data "assets/splash.png;assets" `
             --version-file packaging/version_info.txt `
             --add-binary "vendor/ffmpeg.exe;." `
             --add-binary "vendor/srt/*;srt" `
@@ -187,6 +189,8 @@ jobs:
             --name "SRT Streamer" `
             --distpath dist-onefile --workpath build-onefile `
             --icon assets/icon.ico `
+            --splash assets/splash.png `
+            --add-data "assets/splash.png;assets" `
             --version-file packaging/version_info.txt `
             --add-binary "vendor/ffmpeg.exe;." `
             --hidden-import selftest `

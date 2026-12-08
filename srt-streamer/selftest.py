@@ -35,8 +35,8 @@ def _test_tone_patch():
     Windows computer sound, so that path and the audio meters are exercised on every platform."""
     orig_enum = m.enumerate_sources
 
-    def enum(ff):
-        video, audio, notes = orig_enum(ff)
+    def enum(ff, **kw):
+        video, audio, notes = orig_enum(ff, **kw)
         return video, audio + [{"label": "Self-test tone", "type": "pcm_pump", "fmt": "f32le",
                                 "rate": 48000, "channels": 2, "make_source": m.ToneSource}], notes
 
@@ -289,7 +289,8 @@ def main(argv):
             check("finished_in_time", False, f"exceeded {HARD_TIMEOUT}s")
             fail("hard timeout")
 
-    wait_for(lambda: app.video_map and not app.ff_status.get().startswith("Checking"), 30, step_devices,
+    wait_for(lambda: app.video_map and not app.ff_status.get().startswith("Checking") and app.splash is None,
+             40, step_devices,
              lambda: (check("device_discovery", False, "timed out"), fail("device discovery timed out")))
     app.after(HARD_TIMEOUT * 1000, hard_timeout)
     app.mainloop()
