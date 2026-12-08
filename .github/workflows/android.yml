@@ -35,15 +35,18 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android platform 37 (StreamPack 3.2 needs it)
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          if ! sdkmanager "platforms;android-37" "platform-tools"; then
-            echo "Available platforms:"; sdkmanager --list | grep "platforms;" | head -40
+          # The runner image ships the Android SDK; use its newest sdkmanager.
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "sdkmanager: $SM"
+          yes | "$SM" --licenses >/dev/null || true
+          if ! "$SM" "platforms;android-37"; then
+            echo "Available platforms:"; "$SM" --list | grep "platforms;" | head -40
             exit 1
           fi
+          ls "$SDK/platforms" "$SDK/build-tools"
 
       - uses: gradle/actions/setup-gradle@v4
 
