@@ -22,7 +22,8 @@ Grab `SRT-Streamer-Windows-x64.zip` from the repo's **Releases** page. Unzip it 
 - **Computer sound on Windows:** capture what any speaker or headphone output is playing (WASAPI loopback). No Stereo Mix or virtual cable needed.
 - **GPU screen capture** (ddagrab) on Windows, which handles monitors with different display scaling. GDI capture is kept as a fallback.
 - **Quality presets** and a choice of CPU or graphics-hardware encoders.
-- **SRT caller, listener and rendezvous** modes, AES encryption, stream ID.
+- **Streaming services, like OBS and vMix:** pick YouTube Live, Twitch, Facebook Live, Kick or Custom RTMP/RTMPS in the Stream tab, then paste your stream key. Ingest servers are pre-filled where they're fixed, and "Use recommended settings" applies each service's resolution, bitrate and keyframe interval. Stream keys are hidden in the UI and the log.
+- **Custom SRT** with caller, listener and rendezvous modes, AES encryption, stream ID.
 - **Receiver settings:** a ready-to-copy URL for the receiving end.
 - **The exact FFmpeg command** shown and copyable, plus a log drawer with plain-language error hints.
 

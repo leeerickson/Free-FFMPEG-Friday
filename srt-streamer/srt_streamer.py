@@ -69,6 +69,52 @@ ENCODER_ARGS = {
     "h264_amf": ["-usage", "lowlatency", "-rc", "cbr"],
     "h264_videotoolbox": ["-realtime", "1", "-allow_sw", "1"],
 }
+# Streaming services, like the "Service" list in OBS or vMix outputs. Ingest addresses change from
+# time to time, so the server field stays editable: paste the one from the platform's dashboard.
+SERVICES = {
+    "srt": {"name": "Custom SRT", "kind": "srt"},
+    "youtube": {
+        "name": "YouTube Live", "kind": "rtmp",
+        "servers": ["rtmps://a.rtmps.youtube.com:443/live2", "rtmp://a.rtmp.youtube.com/live2",
+                    "rtmp://b.rtmp.youtube.com/live2?backup=1"],
+        "key_help": "YouTube Studio → Create → Go live → Stream: copy the stream key.",
+        "recommended": {"scale": "1080p", "fps": "30", "vbitrate": "8000", "keyint": "2"}, "max_kbps": 12000},
+    "twitch": {
+        "name": "Twitch", "kind": "rtmp",
+        "servers": ["rtmp://ingest.global-contribute.live-video.net/app",
+                    "rtmps://ingest.global-contribute.live-video.net:443/app", "rtmp://live.twitch.tv/app"],
+        "key_help": "Twitch Creator Dashboard → Settings → Stream: copy the primary stream key.",
+        "recommended": {"scale": "1080p", "fps": "30", "vbitrate": "6000", "keyint": "2"}, "max_kbps": 6000},
+    "facebook": {
+        "name": "Facebook Live", "kind": "rtmp",
+        "servers": ["rtmps://live-api-s.facebook.com:443/rtmp/"],
+        "key_help": "Facebook Live Producer → Streaming software: copy the stream key.",
+        "recommended": {"scale": "1080p", "fps": "30", "vbitrate": "6000", "keyint": "2"}, "max_kbps": 9000},
+    "kick": {
+        "name": "Kick", "kind": "rtmp", "servers": [],
+        "key_help": "Kick dashboard → Settings → Stream URL & Key: paste the stream URL above and the key here.",
+        "recommended": {"scale": "1080p", "fps": "30", "vbitrate": "6000", "keyint": "2"}, "max_kbps": 8000},
+    "custom_rtmp": {
+        "name": "Custom RTMP / RTMPS", "kind": "rtmp", "servers": [],
+        "key_help": "Paste the server URL and stream key from your platform or media server "
+                    "(Restream, Castr, Wowza, nginx-rtmp…). Leave the key empty if it's already in the URL.",
+        "recommended": {"keyint": "2"}, "max_kbps": None},
+}
+SERVICE_BY_NAME = {v["name"]: k for k, v in SERVICES.items()}
+H264_FOR = {"libx265": "libx264", "hevc_nvenc": "h264_nvenc"}  # RTMP services expect H.264
+
+
+def service_of(s):
+    return SERVICES.get(s.get("service", "srt"), SERVICES["srt"])
+
+
+def rtmp_url(s, mask=False):
+    server, key = s["server"].strip(), s["stream_key"].strip()
+    if not key:
+        return server
+    return server + ("" if server.endswith("/") else "/") + ("••••••••" if mask else key)
+
+
 SCALES = {"Native": None, "2160p": 2160, "1440p": 1440, "1080p": 1080, "720p": 720, "540p": 540, "480p": 480}
 MODE_HINTS = {
     "caller": "Push the stream to a receiver that is listening at Host : Port.",
@@ -152,6 +198,10 @@ DEFAULTS = {
     "passphrase": "",
     "pbkeylen": "16",
     "streamid": "",
+    "service": "srt",
+    "server": "",
+    "stream_key": "",
+    "service_keys": "{}",
     "reconnect": True,
     "srt_stats": True,
     "srt_lib": find_libsrt(),
@@ -779,8 +829,9 @@ def check_ffmpeg(ff):
     version = out.splitlines()[0].split(" Copyright")[0]
     protos = run_quiet([ff, "-hide_banner", "-protocols"])
     has_srt = bool(re.search(r"^\s*srt\s*$", protos, re.M))
+    has_rtmps = bool(re.search(r"^\s*rtmps\s*$", protos, re.M))
     encs = set(re.findall(r"^\s*V[.\w]{5}\s+(\S+)", run_quiet([ff, "-hide_banner", "-encoders"]), re.M))
-    return {"ok": True, "version": version, "srt": has_srt, "encoders": encs}
+    return {"ok": True, "version": version, "srt": has_srt, "rtmps": has_rtmps, "encoders": encs}
 
 
 # ==========================================================================
@@ -876,7 +927,7 @@ def input_queue_args(ff):
 
 
 def use_srt_stats(s):
-    return bool(s.get("srt_stats") and s.get("srt_lib"))
+    return bool(service_of(s)["kind"] == "srt" and s.get("srt_stats") and s.get("srt_lib"))
 
 
 def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None, udp_port=None):
@@ -889,6 +940,9 @@ def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None
                      this local UDP port instead of using FFmpeg's built-in SRT output
     """
     enc = s["encoder"].split()[0]
+    rtmp = stream and service_of(s)["kind"] == "rtmp"
+    if rtmp:
+        enc = H264_FOR.get(enc, enc)
     fps = int(float(s["fps"]))
     vb = int(float(s["vbitrate"]))
     cmd = [s["ffmpeg"] or "ffmpeg", "-hide_banner", "-loglevel", "info", "-stats"]
@@ -921,6 +975,11 @@ def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None
     if audio:
         af = "aresample=async=1000" + ("," + METER_FILTER if preview else "")
         cmd += ["-c:a", "aac", "-b:a", f"{s['abitrate']}k", "-ar", "48000", "-ac", "2", "-af", af]
+    if rtmp:  # streaming service (YouTube, Twitch, …): FLV over RTMP/RTMPS
+        cmd += ["-f", "flv", "-flvflags", "no_duration_filesize", rtmp_url(s, mask=mask_secrets)]
+        if preview:
+            cmd += preview_output_args(preview)
+        return cmd
     cmd += ["-f", "mpegts"]
     if udp_port:
         cmd.append(f"udp://127.0.0.1:{udp_port}?pkt_size=1316&buffer_size=8388608")
@@ -1426,6 +1485,19 @@ def cmd_to_string(cmd):
 def validate(s, video):
     if not video:
         return "Pick a video source."
+    svc = service_of(s)
+    if svc["kind"] == "rtmp":
+        server = s["server"].strip()
+        if not server.lower().startswith(("rtmp://", "rtmps://")):
+            return f"Enter the {svc['name']} server URL (starting rtmp:// or rtmps://)."
+        if not s["stream_key"].strip() and s.get("service") != "custom_rtmp":
+            return f"Paste your {svc['name']} stream key."
+        for key, name in (("vbitrate", "Video bitrate"), ("fps", "Frame rate")):
+            try:
+                assert float(s[key]) > 0
+            except (ValueError, AssertionError):
+                return f"{name} must be a positive number."
+        return None
     try:
         port = int(s["port"])
         assert 1 <= port <= 65535
@@ -2042,6 +2114,10 @@ class App(tk.Tk):
             var.trace_add("write", lambda *_a, k=key: self._on_settings_changed(k))
             self.vars[key] = var
         self.mode_hint = tk.StringVar()
+        self.service_name = tk.StringVar(value=SERVICES.get(self.cfg.get("service"), SERVICES["srt"])["name"])
+        self.server_help = tk.StringVar()
+        self.key_help = tk.StringVar()
+        self.service_rec = tk.StringVar()
         self.ff_status = tk.StringVar(value="Checking FFmpeg…")
         self.notes = tk.StringVar(value="Scanning devices…")
         self.msg = tk.StringVar(value="Ready. Pick your sources, enter the SRT destination, then Go Live.")
@@ -2218,7 +2294,7 @@ class App(tk.Tk):
                                fg=C["muted"], anchor="w", justify="left", wraplength=S(350))
         self.ff_lbl.pack(fill="x")
 
-        tabs = [("sources", "Sources"), ("encoding", "Encoding"), ("srt", "SRT"), ("bandwidth", "Bandwidth"),
+        tabs = [("sources", "Sources"), ("encoding", "Encoding"), ("srt", "Stream"), ("bandwidth", "Bandwidth"),
                 ("advanced", "Advanced")]
         self.tabbar = TabBar(side, tabs, F.small_bold, self._show_tab)
         self.tabbar.pack(side="top", fill="x", padx=S(12), pady=(S(6), 0))
@@ -2319,6 +2395,118 @@ class App(tk.Tk):
 
     def _build_tab_srt(self, t):
         S, F = self.S, self.fonts
+        svc = ttk.Combobox(t, textvariable=self.service_name, values=[v["name"] for v in SERVICES.values()],
+                           state="readonly", font=F.base)
+        svc.bind("<<ComboboxSelected>>", lambda e: self.vars["service"].set(SERVICE_BY_NAME[self.service_name.get()]))
+        r = self._field(t, 0, "Service", svc)
+        self.svc_frames = {}
+        for kind in ("srt", "rtmp"):
+            f = ttk.Frame(t)
+            f.grid(row=r, column=0, columnspan=2, sticky="nsew")
+            f.columnconfigure(0, weight=1, uniform="col")
+            f.columnconfigure(1, weight=1, uniform="col")
+            self.svc_frames[kind] = f
+        self._build_srt_fields(self.svc_frames["srt"])
+        self._build_rtmp_fields(self.svc_frames["rtmp"])
+        self._show_service_frame()
+
+    def _build_rtmp_fields(self, t):
+        S, F = self.S, self.fonts
+        self.server_cb = ttk.Combobox(t, textvariable=self.vars["server"], font=F.base)
+        self.lockables.append(self.server_cb)
+        r = self._field(t, 0, "Server", self.server_cb)
+        r = self._help(t, r, var=self.server_help)
+        kw = ttk.Frame(t)
+        kw.columnconfigure(0, weight=1)
+        self.key_entry = ttk.Entry(kw, textvariable=self.vars["stream_key"], show="•", font=F.base)
+        self.key_entry.grid(row=0, column=0, sticky="ew")
+        eye = ttk.Label(kw, text="Show", style="Link.TLabel", cursor="hand2")
+        eye.grid(row=0, column=1, padx=(S(10), 0))
+
+        def toggle_eye(_e=None):
+            showing = self.key_entry.cget("show") == ""
+            self.key_entry.configure(show="•" if showing else "")
+            eye.configure(text="Show" if showing else "Hide")
+        eye.bind("<Button-1>", toggle_eye)
+        self.lockables.append(self.key_entry)
+        r = self._field(t, r, "Stream key", kw)
+        r = self._help(t, r, var=self.key_help)
+        self.rec_btn = RoundButton(t, "Use recommended settings", self.apply_service_settings, F.small_bold,
+                                   width=S(340), height=S(34), parent_bg=C["panel"])
+        self.rec_btn.grid(row=r, column=0, columnspan=2, sticky="ew", pady=(S(16), 0))
+        self.lockables.append(self.rec_btn)
+        r += 1
+        r = self._help(t, r, var=self.service_rec)
+        self._help(t, r, "Services take H.264 video with AAC audio, so an HEVC encoder is swapped for its H.264 "
+                         "version. SRT link statistics and the SRT link test are for Custom SRT only. Stream keys "
+                         "are saved in the settings file (plain text) for each service.")
+
+    def _show_service_frame(self):
+        kind = service_of(self.settings())["kind"]
+        for k, f in self.svc_frames.items():
+            if k == kind:
+                f.grid()
+            else:
+                f.grid_remove()
+
+    def _on_service_changed(self):
+        """Swap the stored server and key when the service changes, and refresh the hints."""
+        new = self.vars["service"].get()
+        if new not in SERVICES:
+            return
+        try:
+            store = json.loads(self.vars["service_keys"].get() or "{}")
+        except ValueError:
+            store = {}
+        old = getattr(self, "_current_service", None)
+        if old and old != new and SERVICES[old]["kind"] == "rtmp":
+            store[old] = {"server": self.vars["server"].get(), "key": self.vars["stream_key"].get()}
+        self._current_service = new
+        svc = SERVICES[new]
+        self.service_name.set(svc["name"])
+        if svc["kind"] == "rtmp":
+            saved = store.get(new, {})
+            servers = svc.get("servers", [])
+            self.server_cb.configure(values=servers)
+            if old is not None and old != new:  # switching services: bring back that service's server/key
+                self.vars["server"].set(saved.get("server") or (servers[0] if servers else ""))
+                self.vars["stream_key"].set(saved.get("key", ""))
+            elif not self.vars["server"].get() and servers:  # first start: fill in the default server
+                self.vars["server"].set(servers[0])
+            self.server_help.set("Pick an ingest server, or paste the one your dashboard shows."
+                                 if servers else "Paste the server URL (rtmp:// or rtmps://) from your dashboard.")
+            self.key_help.set(svc.get("key_help", ""))
+            rec = svc.get("recommended", {})
+            parts = []
+            if "scale" in rec:
+                parts.append(f"{rec['scale']} at {rec['fps']} fps, {int(rec['vbitrate']) / 1000:g} Mbps")
+            parts.append(f"keyframe every {rec.get('keyint', '2')} s")
+            if svc.get("max_kbps"):
+                parts.append(f"limit about {svc['max_kbps'] / 1000:g} Mbps")
+            self.service_rec.set(f"{svc['name']} recommended: " + ", ".join(parts) + ".")
+        self.vars["service_keys"].set(json.dumps(store))
+        self._show_service_frame()
+
+    def apply_service_settings(self):
+        svc = service_of(self.settings())
+        for k, v in svc.get("recommended", {}).items():
+            self.vars[k].set(v)
+        enc = self.vars["encoder"].get().split()[0]
+        if enc in H264_FOR:
+            match = next((e for e in self.enc_cb.cget("values") if e.split()[0] == H264_FOR[enc]), None)
+            if match:
+                self.vars["encoder"].set(match)
+        self._set_msg(f"Applied {svc['name']}'s recommended settings.", "ok")
+
+    def _dest_label(self):
+        s = self.settings()
+        svc = service_of(s)
+        if svc["kind"] == "rtmp":
+            return svc["name"]
+        return f"{s['host'] or 'receiver'}:{s['port']}"
+
+    def _build_srt_fields(self, t):
+        S, F = self.S, self.fonts
         seg = Segmented(t, self.vars["mode"], [("caller", "Caller"), ("listener", "Listener"),
                                                ("rendezvous", "Rendezvous")], F.small_bold)
         r = self._field(t, 0, "Connection mode", seg)
@@ -2403,7 +2591,7 @@ class App(tk.Tk):
             row=r, column=0, columnspan=2, sticky="w", pady=(S(6), 0))
         r += 1
         self._help(t, r, "Quality is predicted with the VMAF Estimator model (StreamingIdiot.com) for this app's "
-                         "low-latency encoder settings. The SRT test uses the SRT tab's destination; "
+                         "low-latency encoder settings. The SRT test uses the Stream tab's destination; "
                          "the internet test uses Cloudflare's speed test.")
 
     def _build_tab_advanced(self, t):
@@ -2488,7 +2676,16 @@ class App(tk.Tk):
         self.msg.set(text)
         self.msg_lbl.configure(fg={"info": C["muted"], "error": "#ff8589", "ok": C["ok"], "warn": C["warn"]}[kind])
 
+    def _redact(self, text):
+        """Hide secrets (stream key, SRT passphrase) that FFmpeg may echo, e.g. in its output URL."""
+        for key in ("stream_key", "passphrase"):
+            secret = self.vars[key].get().strip() if key in self.vars else ""
+            if len(secret) >= 4 and secret in text:
+                text = text.replace(secret, "••••••••")
+        return text
+
     def _write_log(self, text, tag=None):
+        text = self._redact(text)
         self.log.configure(state="normal")
         self.log.insert("end", text + "\n", tag or ())
         if int(self.log.index("end-1c").split(".")[0]) > 3000:
@@ -2538,6 +2735,8 @@ class App(tk.Tk):
     def _on_settings_changed(self, key=None):
         if not hasattr(self, "cmd_text"):
             return
+        if key in (None, "service"):
+            self._on_service_changed()
         s = self.settings()
         self.mode_hint.set(MODE_HINTS.get(s["mode"], ""))
         self.receiver.set(receiver_url(s))
@@ -2557,7 +2756,7 @@ class App(tk.Tk):
         self.cmd_text.delete("1.0", "end")
         self.cmd_text.insert("1.0", text)
         self.cmd_text.configure(state="disabled")
-        if key in (None, "budget", "content", "encoder", "keyint", "abitrate", "video"):
+        if key in (None, "budget", "content", "encoder", "keyint", "abitrate", "video", "service"):
             self._update_recommendation()
         if key in SOURCE_KEYS and self.want_preview and not self.want_stream:
             if self.restart_job:
@@ -2580,6 +2779,9 @@ class App(tk.Tk):
         s = self.settings()
         if self.want_stream:
             return self._set_msg("End the stream before testing the link.", "warn")
+        if service_of(s)["kind"] != "srt":
+            return self.bw_progress.set(f"The SRT link test needs Custom SRT. For {service_of(s)['name']}, use "
+                                        "the Internet test or type your upload budget.")
         if not s["srt_lib"]:
             return self.bw_progress.set("The SRT link test needs the SRT library, which this download doesn't "
                                         "include. Use the 'with-srt-stats' download, the Internet test, or type "
@@ -2661,6 +2863,9 @@ class App(tk.Tk):
             self.bw_summary.set("Enter a budget, or run a test, to see recommendations.")
             self.apply_btn.set_enabled(False)
             return
+        cap = service_of(s).get("max_kbps")
+        if cap:
+            budget = min(budget, cap + audio_kbps)
         rows, best, kbps = recommend(budget, audio_kbps, s["encoder"], s["keyint"], s["content"], src_h)
         if not best:
             self.bw_rec = None
@@ -2686,6 +2891,7 @@ class App(tk.Tk):
         scale = "Native" if src_h and best["h"] >= src_h else f"{best['h']}p"
         self.bw_summary.set(f"Recommended: {scale} · {best['fps']} fps · video {kbps / 1000:.1f} Mbps "
                             f"(+{audio_kbps:g} kbps audio)" + (f" · SRT latency {latency} ms" if latency else "") +
+                            (f" · within {service_of(s)['name']}'s {cap / 1000:g} Mbps limit" if cap else "") +
                             f". Predicted VMAF {best['vmaf']:.0f}.")
         self.apply_btn.set_enabled(not self.want_stream)
 
@@ -2788,6 +2994,8 @@ class App(tk.Tk):
         version = info["version"].replace("ffmpeg version ", "FFmpeg ")
         if info["srt"]:
             extra = "  ·  SRT stats library present" if info.get("srt_lib") else ""
+            if not info.get("rtmps", True):
+                extra += "  ·  no RTMPS (use rtmp:// servers)"
             self.ff_status.set(f"✓  {version}  ·  SRT supported{extra}")
             self.ff_lbl.configure(fg=C["muted"])
         else:
@@ -2866,14 +3074,15 @@ class App(tk.Tk):
             return
         if self.want_stream:
             if self._spawn("stream"):
-                listener = self.vars["mode"].get() == "listener"
+                listener = (self.vars["mode"].get() == "listener"
+                            and service_of(self.settings())["kind"] == "srt")
                 self.pill.set("waiting" if listener else ("reconnecting" if self.retry_count else "connecting"))
                 if listener:
                     self._placeholder("Waiting for the receiver…",
                                       f"Listening on port {self.vars['port'].get()}. The receiver should connect to\n"
                                       f"{receiver_url(self.settings()).split('?')[0]}")
                 else:
-                    self._placeholder("Connecting…", f"Calling {self.vars['host'].get()}:{self.vars['port'].get()}")
+                    self._placeholder("Connecting…", f"Connecting to {self._dest_label()}")
                 if not self.retry_count:
                     self._set_msg("Connecting…")
             else:
@@ -3027,7 +3236,7 @@ class App(tk.Tk):
                 self.started_at = time.time()
                 self.retry_count = 0
                 self.pill.set("live")
-                self._set_msg(f"You're live → {self.vars['host'].get() or 'receiver'}:{self.vars['port'].get()}", "ok")
+                self._set_msg(f"You're live → {self._dest_label()}", "ok")
                 self._write_log("● Stream is live.", "app")
                 self._draw_badge()
             fps = m.group(2)
@@ -3042,6 +3251,7 @@ class App(tk.Tk):
                 pct = 100.0 * drops / max(frames + drops, 1)
                 self.stat_vars["drop_sub"].set(f"{pct:.1f}% of {frames + drops}")
             return
+        line = self._redact(line)
         self.recent_lines.append(line)
         self._write_log(line, "err" if ERROR_RE.search(line) else None)
 
@@ -3072,6 +3282,7 @@ class App(tk.Tk):
 
     def _handle_srt_log(self, gen, line):
         if gen == self.gen:
+            line = self._redact(line)
             self.recent_lines.append(line)
             self._write_log("srt: " + line, "err" if ERROR_RE.search(line) else None)
 
@@ -3084,7 +3295,7 @@ class App(tk.Tk):
             self.started_at = time.time()
             self.retry_count = 0
             self.pill.set("live")
-            self._set_msg(f"You're live → {self.vars['host'].get() or 'receiver'}:{self.vars['port'].get()}", "ok")
+            self._set_msg(f"You're live → {self._dest_label()}", "ok")
             self._write_log("● Stream is live.", "app")
             self._draw_badge()
 
@@ -3149,7 +3360,8 @@ class App(tk.Tk):
         s = self.settings()
         if self.want_stream and not use_srt_stats(s):
             self.stat_vars["q"].set("Off")
-            self.stat_vars["q_sub"].set("needs libsrt" if not s["srt_lib"] else "off in SRT tab")
+            self.stat_vars["q_sub"].set(f"not used for {service_of(s)['name']}" if service_of(s)["kind"] != "srt"
+                                        else "needs libsrt" if not s["srt_lib"] else "off in Stream tab")
         self.bw_points.clear()
         self.spark.set([], self._target_mbps())
 
@@ -3158,6 +3370,8 @@ class App(tk.Tk):
                                         "scaling). Pick a screen without 'compatibility (GDI)' in Sources."),
         ("ddagrab", "GPU screen capture failed. On laptops with two graphics chips, this screen may be "
                     "driven by the other GPU. Try the compatibility (GDI) option or a different screen."),
+        ("rtmp", "Couldn't connect to the streaming service. Check the server URL and stream key, and that "
+                 "your stream is set up on the platform (some need the event created first)."),
         ("Connection setup failure", "No receiver answered. Check the host, port, firewall, and that the "
                                      "receiver is listening (and uses the same passphrase)."),
         ("Address already in use", "That port is already in use on this computer. Pick another port."),
@@ -3166,7 +3380,7 @@ class App(tk.Tk):
     def _exit_reason(self, rc):
         for needle, hint in self.HINTS:
             for line in self.recent_lines:
-                if needle in line and (needle != "ddagrab" or ERROR_RE.search(line.split("]", 1)[-1])):
+                if needle in line and (needle not in ("ddagrab", "rtmp") or ERROR_RE.search(line.split("]", 1)[-1])):
                     return hint
         for line in reversed(self.recent_lines):
             if ERROR_RE.search(line):

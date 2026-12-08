@@ -250,7 +250,7 @@ def main(argv):
     def step_link_test():
         """Bandwidth analyzer: short SRT link test to a local receiver, then apply the recommendation."""
         if not m.check_srt_lib(app.vars["srt_lib"].get()):
-            return finish()
+            return step_rtmp()
         rx = state["receiver"]
         if rx and rx.poll() is None:
             rx.wait(timeout=10)
@@ -282,7 +282,61 @@ def main(argv):
         rx2 = state.get("receiver2")
         if rx2 and rx2.poll() is None:
             rx2.kill()
-        finish()
+        step_rtmp()
+
+    def step_rtmp():
+        """Streaming service path: Custom RTMP to a local FFmpeg RTMP receiver."""
+        ff = app.vars["ffmpeg"].get()
+        rtmp_port = m.free_local_port()
+        state["rtmp_file"] = os.path.join(out_dir, f"received-rtmp-{capture}.flv")
+        if os.path.exists(state["rtmp_file"]):
+            os.remove(state["rtmp_file"])
+        state["receiver3"] = subprocess.Popen(
+            [ff, "-hide_banner", "-loglevel", "error", "-y", "-listen", "1",
+             "-i", f"rtmp://127.0.0.1:{rtmp_port}/live/selftest-key", "-c", "copy", state["rtmp_file"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=m.NO_WINDOW)
+        app.vars["service"].set("custom_rtmp")
+        app.vars["server"].set(f"rtmp://127.0.0.1:{rtmp_port}/live")
+        app.vars["stream_key"].set("selftest-key")
+        app.tabbar.select("srt")
+        app.after(1500, step_rtmp_live)
+
+    def step_rtmp_live():
+        app.toggle_live()
+
+        def streaming():
+            try:
+                return app.live and float(app.stat_vars["fps"].get()) > 0
+            except ValueError:
+                return False
+        wait_for(streaming, 25, lambda: app.after(4000, step_rtmp_end),
+                 lambda: (check("rtmp_went_live", False, f"pill={app.pill.state} msg={app.msg.get()}"),
+                          fail("RTMP stream did not go live")))
+
+    def step_rtmp_end():
+        check("rtmp_went_live", True, app.msg.get())
+        log = app.log.get("1.0", "end")
+        check("rtmp_key_masked_in_log", "selftest-key" not in log, "stream key appears in the log" if
+              "selftest-key" in log else "masked")
+        screenshot("rtmp")
+        app.toggle_live()
+        wait_for(lambda: app.proc is None or app.proc_kind == "preview", 15, step_rtmp_check,
+                 lambda: (check("rtmp_stopped", False, f"proc={app.proc_kind}"), fail("RTMP stop failed")))
+
+    def step_rtmp_check():
+        rx3 = state.get("receiver3")
+        if rx3:
+            try:
+                rx3.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                rx3.kill()
+        f = state.get("rtmp_file")
+        probe = _probe(app.vars["ffmpeg"].get(), f) if f and os.path.exists(f) else {"video": None, "audio": None}
+        check("rtmp_receiver_got_h264_aac", probe["video"] == "h264" and probe["audio"] == "aac", probe)
+        if app.want_preview:
+            app.toggle_preview()
+        wait_for(lambda: app.proc is None, 15, finish, finish)
 
     def hard_timeout():
         if not os.path.exists(report_path) or os.path.getmtime(report_path) < state["t0"]:
