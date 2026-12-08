@@ -101,6 +101,11 @@ SERVICES = {
         "recommended": {"keyint": "2"}, "max_kbps": None},
 }
 SERVICE_BY_NAME = {v["name"]: k for k, v in SERVICES.items()}
+EXTRA_OUTPUTS = (2, 3, 4)  # "Output 2..4" in the Outputs tab
+# Services an extra output can use: the RTMP services, or any SRT URL.
+EXTRA_SERVICES = {k: v["name"] for k, v in SERVICES.items() if v["kind"] == "rtmp"}
+EXTRA_SERVICES["srt_url"] = "SRT (paste the srt:// URL)"
+EXTRA_BY_NAME = {v: k for k, v in EXTRA_SERVICES.items()}
 H264_FOR = {"libx265": "libx264", "hevc_nvenc": "h264_nvenc"}  # RTMP services expect H.264
 
 
@@ -202,6 +207,8 @@ DEFAULTS = {
     "server": "",
     "stream_key": "",
     "service_keys": "{}",
+    **{f"out{i}_{k}": v for i in EXTRA_OUTPUTS for k, v in
+       (("on", False), ("service", "youtube"), ("server", ""), ("key", ""))},
     "reconnect": True,
     "srt_stats": True,
     "srt_lib": find_libsrt(),
@@ -930,6 +937,61 @@ def use_srt_stats(s):
     return bool(service_of(s)["kind"] == "srt" and s.get("srt_stats") and s.get("srt_lib"))
 
 
+def srt_url_with_secrets(s, mask=False):
+    """The SRT URL with passphrase / stream ID inside it (for FFmpeg's tee output, which can't take
+    per-output options on the command line)."""
+    from urllib.parse import quote
+    url = build_srt_url(s)
+    if s["passphrase"]:
+        url += f"&passphrase={'********' if mask else quote(s['passphrase'], safe='')}&pbkeylen={s['pbkeylen']}"
+    if s["streamid"].strip():
+        url += f"&streamid={quote(s['streamid'].strip(), safe='')}"
+    return url
+
+
+def mask_url_secrets(url):
+    return re.sub(r"(passphrase=)[^&\s]+", r"\1********", url)
+
+
+def stream_outputs(s, udp_port=None, mask=False):
+    """Every destination this stream goes to: the main one (Stream tab) plus enabled extra outputs.
+    Each is {"name", "fmt" (flv | mpegts), "url", "server"}."""
+    svc = service_of(s)
+    if svc["kind"] == "rtmp":
+        outs = [{"name": svc["name"], "fmt": "flv", "url": rtmp_url(s, mask), "server": s["server"].strip()}]
+    elif udp_port:
+        outs = [{"name": f"SRT {s['host'] or 'listener'}:{s['port']}", "fmt": "mpegts",
+                 "url": f"udp://127.0.0.1:{udp_port}?pkt_size=1316&buffer_size=8388608", "server": ""}]
+    else:
+        outs = [{"name": f"SRT {s['host'] or 'listener'}:{s['port']}", "fmt": "mpegts",
+                 "url": srt_url_with_secrets(s, mask), "server": build_srt_url(s).split("?")[0]}]
+    for i in EXTRA_OUTPUTS:
+        if not s.get(f"out{i}_on"):
+            continue
+        kind = s.get(f"out{i}_service", "youtube")
+        server, key = s.get(f"out{i}_server", "").strip(), s.get(f"out{i}_key", "").strip()
+        if kind == "srt_url":
+            outs.append({"name": f"Output {i} (SRT)", "fmt": "mpegts",
+                         "url": mask_url_secrets(server) if mask else server, "server": server.split("?")[0]})
+        elif kind in SERVICES:
+            outs.append({"name": f"Output {i} ({SERVICES[kind]['name']})", "fmt": "flv",
+                         "url": rtmp_url({"server": server, "stream_key": key}, mask), "server": server})
+    return outs
+
+
+# Each tee output gets its own queue (so a slow one can't hold up the others), drops packets rather
+# than blocking when it falls behind, and reconnects on its own if it fails. FFmpeg unescapes the tee
+# argument once before reading these options, hence the doubled backslashes.
+TEE_FIFO = r"use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:attempt_recovery=1\\:recovery_wait_time=3"
+
+
+def tee_slave(o):
+    base = ("f=flv:flvflags=no_duration_filesize" if o["fmt"] == "flv"
+            else "f=mpegts:bsfs/v=dump_extra=freq=keyframe")  # repeat SPS/PPS so SRT receivers can join
+    url = o["url"].replace("\\", "\\\\").replace("|", "\\|")
+    return f"[{base}:onfail=ignore:{TEE_FIFO}]{url}"
+
+
 def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None, udp_port=None):
     """Build the FFmpeg argument list.
 
@@ -940,8 +1002,9 @@ def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None
                      this local UDP port instead of using FFmpeg's built-in SRT output
     """
     enc = s["encoder"].split()[0]
+    outs = stream_outputs(s, udp_port, mask_secrets) if stream else []
     rtmp = stream and service_of(s)["kind"] == "rtmp"
-    if rtmp:
+    if any(o["fmt"] == "flv" for o in outs):  # RTMP services expect H.264
         enc = H264_FOR.get(enc, enc)
     fps = int(float(s["fps"]))
     vb = int(float(s["vbitrate"]))
@@ -975,6 +1038,11 @@ def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None
     if audio:
         af = "aresample=async=1000" + ("," + METER_FILTER if preview else "")
         cmd += ["-c:a", "aac", "-b:a", f"{s['abitrate']}k", "-ar", "48000", "-ac", "2", "-af", af]
+    if len(outs) > 1:  # several destinations: encode once, send to all (FFmpeg's tee output)
+        cmd += ["-flags", "+global_header", "-f", "tee", "|".join(tee_slave(o) for o in outs)]
+        if preview:
+            cmd += preview_output_args(preview)
+        return cmd
     if rtmp:  # streaming service (YouTube, Twitch, …): FLV over RTMP/RTMPS
         cmd += ["-f", "flv", "-flvflags", "no_duration_filesize", rtmp_url(s, mask=mask_secrets)]
         if preview:
@@ -1485,6 +1553,17 @@ def cmd_to_string(cmd):
 def validate(s, video):
     if not video:
         return "Pick a video source."
+    for i in EXTRA_OUTPUTS:
+        if not s.get(f"out{i}_on"):
+            continue
+        kind, server = s.get(f"out{i}_service"), s.get(f"out{i}_server", "").strip()
+        if kind == "srt_url":
+            if not server.lower().startswith("srt://"):
+                return f"Output {i}: paste the SRT URL (starting srt://)."
+        elif not server.lower().startswith(("rtmp://", "rtmps://")):
+            return f"Output {i}: enter the server URL (starting rtmp:// or rtmps://)."
+        elif not s.get(f"out{i}_key", "").strip() and kind != "custom_rtmp":
+            return f"Output {i}: paste the {SERVICES[kind]['name']} stream key."
     svc = service_of(s)
     if svc["kind"] == "rtmp":
         server = s["server"].strip()
@@ -2167,7 +2246,7 @@ class App(tk.Tk):
 
         body = tk.Frame(self, bg=C["bg"])
         body.pack(fill="both", expand=True)
-        sidebar = tk.Frame(body, bg=C["panel"], width=S(390))
+        sidebar = tk.Frame(body, bg=C["panel"], width=S(430))
         sidebar.pack(side="right", fill="y")
         sidebar.pack_propagate(False)
         tk.Frame(body, bg=C["border"], width=1).pack(side="right", fill="y")
@@ -2294,9 +2373,9 @@ class App(tk.Tk):
                                fg=C["muted"], anchor="w", justify="left", wraplength=S(350))
         self.ff_lbl.pack(fill="x")
 
-        tabs = [("sources", "Sources"), ("encoding", "Encoding"), ("srt", "Stream"), ("bandwidth", "Bandwidth"),
-                ("advanced", "Advanced")]
-        self.tabbar = TabBar(side, tabs, F.small_bold, self._show_tab)
+        tabs = [("sources", "Sources"), ("encoding", "Encoding"), ("srt", "Stream"), ("outputs", "Outputs"),
+                ("bandwidth", "Bandwidth"), ("advanced", "Advanced")]
+        self.tabbar = TabBar(side, tabs, F.small, self._show_tab)
         self.tabbar.pack(side="top", fill="x", padx=S(12), pady=(S(6), 0))
         tk.Frame(side, bg=C["border"], height=1).pack(side="top", fill="x")
         self.lock_anchor = tk.Frame(side, bg=C["panel"], height=0)
@@ -2317,6 +2396,7 @@ class App(tk.Tk):
         self._build_tab_sources(self.tabs["sources"])
         self._build_tab_encoding(self.tabs["encoding"])
         self._build_tab_srt(self.tabs["srt"])
+        self._build_tab_outputs(self.tabs["outputs"])
         self._build_tab_bandwidth(self.tabs["bandwidth"])
         self._build_tab_advanced(self.tabs["advanced"])
         self.widget_states = {w: str(w.cget("state")) for w in self.lockables if isinstance(w, ttk.Widget)}
@@ -2558,6 +2638,60 @@ class App(tk.Tk):
                  font=F.small, bg=C["card"], fg=C["muted"], wraplength=S(320), justify="left").grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(S(4), 0))
 
+    def _build_tab_outputs(self, t):
+        S, F = self.S, self.fonts
+        r = self._help(t, 0, "Stream to more places at the same time, like vMix's outputs. The video is encoded "
+                             "once, so CPU use stays the same, but each output uses its own upload bandwidth. "
+                             "If one output fails or drops, it reconnects by itself without stopping the others.")
+        self.out_widgets = {}
+        for i in EXTRA_OUTPUTS:
+            head = ttk.Frame(t)
+            head.grid(row=r, column=0, columnspan=2, sticky="ew", pady=(S(16), S(4)))
+            head.columnconfigure(1, weight=1)
+            on = ttk.Checkbutton(head, text=f"Output {i}", variable=self.vars[f"out{i}_on"])
+            on.grid(row=0, column=0, sticky="w", padx=(0, S(10)))
+            name = tk.StringVar(value=EXTRA_SERVICES.get(self.vars[f"out{i}_service"].get(), EXTRA_SERVICES["youtube"]))
+            svc = ttk.Combobox(head, textvariable=name, values=list(EXTRA_SERVICES.values()), state="readonly",
+                               font=F.base)
+            svc.grid(row=0, column=1, sticky="ew")
+            svc.bind("<<ComboboxSelected>>", lambda e, i=i, n=name: self.vars[f"out{i}_service"].set(EXTRA_BY_NAME[n.get()]))
+            server = ttk.Combobox(t, textvariable=self.vars[f"out{i}_server"], font=F.base)
+            server.grid(row=r + 1, column=0, columnspan=2, sticky="ew", pady=(0, S(6)))
+            key = ttk.Entry(t, textvariable=self.vars[f"out{i}_key"], show="•", font=F.base)
+            key.grid(row=r + 2, column=0, columnspan=2, sticky="ew")
+            hint = ttk.Label(t, style="Help.TLabel", wraplength=S(340), justify="left")
+            hint.grid(row=r + 3, column=0, columnspan=2, sticky="w", pady=(S(4), 0))
+            self.out_widgets[i] = {"name": name, "server": server, "key": key, "hint": hint}
+            self.lockables += [on, svc, server, key]
+            self._refresh_output(i, initial=True)
+            r += 4
+        r = self._help(t, r, "The bandwidth analyzer splits your upload budget across all enabled outputs.")
+
+    def _refresh_output(self, i, initial=False):
+        w = getattr(self, "out_widgets", {}).get(i)
+        if not w:
+            return
+        kind = self.vars[f"out{i}_service"].get()
+        w["name"].set(EXTRA_SERVICES.get(kind, ""))
+        if kind == "srt_url":
+            w["server"].configure(values=[])
+            w["key"].configure(state="disabled")
+            if not initial and not self.vars[f"out{i}_server"].get().startswith("srt://"):
+                self.vars[f"out{i}_server"].set("srt://")
+            w["hint"].configure(text="SRT URL, for example srt://host:9000?mode=caller&latency=200000 "
+                                     "(add &passphrase=… for encryption). No stream key needed.")
+        else:
+            servers = SERVICES[kind].get("servers", [])
+            w["server"].configure(values=servers)
+            w["key"].configure(state="normal")
+            if not initial:  # service changed: use its default server (or clear it for paste-your-own)
+                self.vars[f"out{i}_server"].set(servers[0] if servers else "")
+            elif not self.vars[f"out{i}_server"].get() and servers:
+                self.vars[f"out{i}_server"].set(servers[0])
+            w["hint"].configure(text=("Server above (editable), stream key here. " if servers else
+                                      "Paste the server URL above and the stream key here. ")
+                                + SERVICES[kind].get("key_help", ""))
+
     def _build_tab_bandwidth(self, t):
         S, F = self.S, self.fonts
         btns = ttk.Frame(t)
@@ -2678,11 +2812,11 @@ class App(tk.Tk):
 
     def _redact(self, text):
         """Hide secrets (stream key, SRT passphrase) that FFmpeg may echo, e.g. in its output URL."""
-        for key in ("stream_key", "passphrase"):
+        for key in ("stream_key", "passphrase") + tuple(f"out{i}_key" for i in EXTRA_OUTPUTS):
             secret = self.vars[key].get().strip() if key in self.vars else ""
             if len(secret) >= 4 and secret in text:
                 text = text.replace(secret, "••••••••")
-        return text
+        return re.sub(r"(passphrase=)[^&\s'\"|\]]+", r"\1••••••••", text)
 
     def _write_log(self, text, tag=None):
         text = self._redact(text)
@@ -2737,6 +2871,8 @@ class App(tk.Tk):
             return
         if key in (None, "service"):
             self._on_service_changed()
+        if key and key.startswith("out") and key.endswith("_service"):
+            self._refresh_output(int(key[3]))
         s = self.settings()
         self.mode_hint.set(MODE_HINTS.get(s["mode"], ""))
         self.receiver.set(receiver_url(s))
@@ -2756,7 +2892,8 @@ class App(tk.Tk):
         self.cmd_text.delete("1.0", "end")
         self.cmd_text.insert("1.0", text)
         self.cmd_text.configure(state="disabled")
-        if key in (None, "budget", "content", "encoder", "keyint", "abitrate", "video", "service"):
+        if key in (None, "budget", "content", "encoder", "keyint", "abitrate", "video", "service") or (
+                key and key.startswith("out") and key.endswith("_on")):
             self._update_recommendation()
         if key in SOURCE_KEYS and self.want_preview and not self.want_stream:
             if self.restart_job:
@@ -2863,6 +3000,9 @@ class App(tk.Tk):
             self.bw_summary.set("Enter a budget, or run a test, to see recommendations.")
             self.apply_btn.set_enabled(False)
             return
+        n_out = len(stream_outputs(s))
+        total_budget = budget
+        budget = budget / n_out  # each output needs its own upload bandwidth
         cap = service_of(s).get("max_kbps")
         if cap:
             budget = min(budget, cap + audio_kbps)
@@ -2892,6 +3032,7 @@ class App(tk.Tk):
         self.bw_summary.set(f"Recommended: {scale} · {best['fps']} fps · video {kbps / 1000:.1f} Mbps "
                             f"(+{audio_kbps:g} kbps audio)" + (f" · SRT latency {latency} ms" if latency else "") +
                             (f" · within {service_of(s)['name']}'s {cap / 1000:g} Mbps limit" if cap else "") +
+                            (f" · {n_out} outputs share your {total_budget / 1000:g} Mbps budget" if n_out > 1 else "") +
                             f". Predicted VMAF {best['vmaf']:.0f}.")
         self.apply_btn.set_enabled(not self.want_stream)
 
@@ -2928,6 +3069,9 @@ class App(tk.Tk):
                     w.configure(state="disabled" if streaming else self.widget_states.get(w, "normal"))
                 except tk.TclError:
                     pass
+        if not streaming:  # re-apply per-output field states (e.g. no stream key for SRT outputs)
+            for i in EXTRA_OUTPUTS:
+                self._refresh_output(i, initial=True)
         if hasattr(self, "linktest_btn") and not self.bw_test:
             self.linktest_btn.set_enabled(not streaming)
             self.nettest_btn.set_enabled(not streaming)
@@ -3169,6 +3313,8 @@ class App(tk.Tk):
             pump.go.set()
         self.pump, self.pump_reported = pump, False
         self.sender, self.srt_mode = sender, srt_mode
+        self.outputs = stream_outputs(s) if kind == "stream" else []
+        self.out_errors = {}
         self.srt_prev = self.enc_prev = self.rtt_range = None
         self.gen = gen
         self.proc, self.proc_kind = proc, kind
@@ -3252,6 +3398,7 @@ class App(tk.Tk):
                 self.stat_vars["drop_sub"].set(f"{pct:.1f}% of {frames + drops}")
             return
         line = self._redact(line)
+        self._note_output_error(line)
         self.recent_lines.append(line)
         self._write_log(line, "err" if ERROR_RE.search(line) else None)
 
@@ -3279,6 +3426,30 @@ class App(tk.Tk):
             return
         mbps = (size - prev[0]) * 8 / (t - prev[1]) / 1e6
         self._show_bandwidth(max(mbps, 0.0), f"encoder output · target {self._target_mbps():.1f} Mbps")
+
+    def _note_output_error(self, line):
+        """Track which of several outputs is failing (from FFmpeg's tee / fifo messages)."""
+        if len(getattr(self, "outputs", [])) < 2:
+            return
+        m = re.search(r"Slave muxer #(\d+) failed: (.+?)(?:, continuing|$)", line)
+        if m and int(m.group(1)) < len(self.outputs):
+            self.out_errors[self.outputs[int(m.group(1))]["name"]] = (time.time(), m.group(2), True)
+            return
+        m = re.search(r"Error opening (\S+): (.+)$", line)
+        if m:
+            for o in self.outputs:
+                if o["server"] and o["server"].rstrip("/") in m.group(1):
+                    self.out_errors[o["name"]] = (time.time(), m.group(2), False)
+
+    def _outputs_message(self):
+        now, up, down = time.time(), [], []
+        for o in self.outputs:
+            err = self.out_errors.get(o["name"])
+            if err and (err[2] or now - err[0] < 10):
+                down.append(f"{o['name']}: {'failed' if err[2] else 'reconnecting'} ({err[1][:40]})")
+            else:
+                up.append(o["name"])
+        return ("You're live → " + (", ".join(up) or "nothing yet")) + ("  ·  " + "; ".join(down) if down else ""), down
 
     def _handle_srt_log(self, gen, line):
         if gen == self.gen:
@@ -3489,6 +3660,11 @@ class App(tk.Tk):
         if acc or max(self.meter.level) > -60 or max(self.meter.hold) > -59:
             self.meter.update_levels(peaks, dt)
 
+        if self.live and len(getattr(self, "outputs", [])) > 1 and now - getattr(self, "_last_out_msg", 0) > 1:
+            self._last_out_msg = now
+            text, down = self._outputs_message()
+            if text != self.msg.get():
+                self._set_msg(text, "warn" if down else "ok")
         if self.live and self.started_at:
             secs = int(now - self.started_at)
             up = f"{secs // 3600:d}:{secs // 60 % 60:02d}:{secs % 60:02d}"

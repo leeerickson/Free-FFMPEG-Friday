@@ -15,6 +15,7 @@ next to the report path.
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -296,9 +297,22 @@ def main(argv):
              "-i", f"rtmp://127.0.0.1:{rtmp_port}/live/selftest-key", "-c", "copy", state["rtmp_file"]],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=m.NO_WINDOW)
+        # ...and, at the same time, Output 2 as an SRT URL to a second receiver (multiple outputs).
+        srt_port2 = m.free_local_port(socket.SOCK_DGRAM)
+        state["multi_file"] = os.path.join(out_dir, f"received-output2-{capture}.ts")
+        if os.path.exists(state["multi_file"]):
+            os.remove(state["multi_file"])
+        state["receiver4"] = subprocess.Popen(
+            [ff, "-hide_banner", "-loglevel", "error", "-y", "-i",
+             f"srt://127.0.0.1:{srt_port2}?mode=listener&passphrase=output2-secret", "-c", "copy", state["multi_file"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=m.NO_WINDOW)
         app.vars["service"].set("custom_rtmp")
         app.vars["server"].set(f"rtmp://127.0.0.1:{rtmp_port}/live")
         app.vars["stream_key"].set("selftest-key")
+        app.vars["out2_service"].set("srt_url")
+        app.vars["out2_server"].set(f"srt://127.0.0.1:{srt_port2}?mode=caller&passphrase=output2-secret")
+        app.vars["out2_on"].set(True)
         app.tabbar.select("srt")
         app.after(1500, step_rtmp_live)
 
@@ -317,8 +331,8 @@ def main(argv):
     def step_rtmp_end():
         check("rtmp_went_live", True, app.msg.get())
         log = app.log.get("1.0", "end")
-        check("rtmp_key_masked_in_log", "selftest-key" not in log, "stream key appears in the log" if
-              "selftest-key" in log else "masked")
+        leaked = [w for w in ("selftest-key", "output2-secret") if w in log]
+        check("rtmp_key_masked_in_log", not leaked, f"in the log: {leaked}" if leaked else "masked")
         screenshot("rtmp")
         app.toggle_live()
         wait_for(lambda: app.proc is None or app.proc_kind == "preview", 15, step_rtmp_check,
@@ -334,6 +348,16 @@ def main(argv):
         f = state.get("rtmp_file")
         probe = _probe(app.vars["ffmpeg"].get(), f) if f and os.path.exists(f) else {"video": None, "audio": None}
         check("rtmp_receiver_got_h264_aac", probe["video"] == "h264" and probe["audio"] == "aac", probe)
+        rx4 = state.get("receiver4")
+        if rx4:
+            try:
+                rx4.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                rx4.kill()
+        f2 = state.get("multi_file")
+        probe2 = _probe(app.vars["ffmpeg"].get(), f2) if f2 and os.path.exists(f2) else {"video": None, "audio": None}
+        check("output2_srt_got_h264_aac", probe2["video"] == "h264" and probe2["audio"] == "aac", probe2)
+        app.vars["out2_on"].set(False)
         if app.want_preview:
             app.toggle_preview()
         wait_for(lambda: app.proc is None, 15, finish, finish)
