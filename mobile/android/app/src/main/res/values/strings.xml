@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SRT Camera</string>
+    <string name="go_live">GO LIVE</string>
+    <string name="stop">STOP</string>
+    <string name="settings">Settings</string>
+    <string name="switch_camera">Switch camera</string>
+    <string name="mute_mic">Mute microphone</string>
+</resources>

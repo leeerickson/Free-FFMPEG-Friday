@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="24dp"
+        android:paddingBottom="8dp">
+
+        <TextView style="@style/SectionTitle" android:text="SRT destination" />
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Paste an srt:// URL (optional)"
+            app:helperText="Fills in the fields below">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/srtUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textUri"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Host or IP address">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/host"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textUri"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Port">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/port"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Stream ID (optional)">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/streamId"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="text"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Passphrase (optional, 10–79 characters)"
+            app:endIconMode="password_toggle">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/passphrase"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textPassword"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Latency (ms)"
+            app:helperText="120 for a LAN; 500–2000 over the internet or mobile data">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/latency"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <TextView style="@style/SectionTitle" android:text="Video" />
+        <TextView style="@style/Label" android:text="Resolution" />
+        <Spinner android:id="@+id/resolution" style="@style/Picker" />
+        <TextView style="@style/Label" android:text="Frame rate" />
+        <Spinner android:id="@+id/fps" style="@style/Picker" />
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Video bitrate (kbps)">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/bitrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <TextView style="@style/Label" android:text="Codec" />
+        <Spinner android:id="@+id/codec" style="@style/Picker" />
+        <TextView style="@style/Label" android:text="Orientation" />
+        <Spinner android:id="@+id/orientation" style="@style/Picker" />
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/adaptive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Adaptive bitrate (lowers quality when the network struggles)" />
+        <TextView style="@style/SectionTitle" android:text="Audio and connection" />
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Field"
+            android:hint="Audio bitrate (kbps)">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/audioBitrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/reconnect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Reconnect automatically if the connection drops" />
+    </LinearLayout>
+</ScrollView>

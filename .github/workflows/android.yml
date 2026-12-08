@@ -1,0 +1,72 @@
+name: SRT Camera (Android)
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "mobile/android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "mobile/android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android platform 37 (StreamPack 3.2 needs it)
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          if ! sdkmanager "platforms;android-37" "platform-tools"; then
+            echo "Available platforms:"; sdkmanager --list | grep "platforms;" | head -40
+            exit 1
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug and release APKs
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: "1.0.${{ github.run_number }}"
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug assembleRelease
+          mkdir -p ../../out
+          cp app/build/outputs/apk/release/app-release.apk "../../out/SRT-Camera.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "../../out/SRT-Camera-debug.apk"
+          ls -l ../../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SRT-Camera-Android
+          path: out/SRT-Camera.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SRT-Camera-Android-debug
+          path: out/SRT-Camera-debug.apk
+          if-no-files-found: error
