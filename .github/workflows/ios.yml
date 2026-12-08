@@ -73,7 +73,7 @@ jobs:
       - name: Install the SRT tools and FFmpeg
         run: |
           # Homebrew's FFmpeg has no SRT, so srt-live-transmit receives and ffprobe checks.
-          brew install srt ffmpeg >/dev/null
+          brew install srt ffmpeg coreutils >/dev/null
           which srt-live-transmit ffprobe
 
       - name: Stream a test pattern from the Simulator to an FFmpeg SRT listener
@@ -83,7 +83,7 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/SRTCamera.app
-          (timeout 40 srt-live-transmit -v "srt://:9000?mode=listener&latency=200" file://con > received.ts 2> listener.log; echo "listener exit $?" >> listener.log) &
+          (gtimeout -s INT 30 srt-live-transmit -v "srt://:9000?mode=listener&latency=200" file://con > received.ts 2> listener.log; echo "listener exit $?" >> listener.log) &
           sleep 2
           xcrun simctl launch "$UDID" com.freeffmpegfriday.srtcamera -testSignal YES -srtHost 127.0.0.1 -srtPort 9000 -srtLatency 200 -autostart YES
           for i in $(seq 1 30); do [ -s received.ts ] && break; sleep 1; done
