@@ -52,6 +52,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
           mkdir -p Payload ../../out
           cp -R build/Build/Products/Release-iphoneos/SRTCamera.app Payload/
+          test -f Payload/SRTCamera.app/SRTCamera
+          plutil -p Payload/SRTCamera.app/Info.plist | grep -E "CFBundleExecutable|CFBundleIdentifier|CFBundleShortVersionString"
           zip -qry ../../out/SRT-Camera-unsigned.ipa Payload
           ls -l ../../out
 
