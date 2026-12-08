@@ -42,7 +42,7 @@ jobs:
           SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           echo "sdkmanager: $SM"
           yes | "$SM" --licenses >/dev/null || true
-          if ! "$SM" "platforms;android-37"; then
+          if ! "$SM" "platforms;android-37.0"; then
             echo "Available platforms:"; "$SM" --list | grep "platforms;" | head -40
             exit 1
           fi
