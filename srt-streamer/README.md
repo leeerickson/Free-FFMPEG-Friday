@@ -4,6 +4,8 @@ A desktop app that captures a screen or camera plus an audio source with FFmpeg 
 
 ![SRT Streamer](assets/screenshot.png)
 
+Want to stream from a phone instead? See the Android app, [SRT Camera](../mobile/android/README.md).
+
 ## Download (Windows)
 
 Grab `SRT-Streamer-Windows-x64.zip` from the repo's **Releases** page. Unzip it and run `SRT Streamer.exe` from the `SRT Streamer` folder. FFmpeg is included. The `with-srt-stats` download also includes the SRT library, for link statistics and the SRT link test. Builds from any branch are also attached to its GitHub Actions run under **Artifacts**.
