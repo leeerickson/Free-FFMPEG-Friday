@@ -73,3 +73,66 @@ jobs:
           name: SRT-Camera-Android-debug
           path: out/SRT-Camera-debug.apk
           if-no-files-found: error
+
+  emulator-test:
+    name: Emulator test (camera → SRT → FFmpeg)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SRT-Camera-Android-debug
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install FFmpeg (with SRT)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          ffmpeg -hide_banner -protocols | grep -w srt
+
+      - name: Stream from the emulator's camera to an FFmpeg SRT listener
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
+          disable-animations: true
+          script: |
+            set -x
+            # Listener on the runner; the emulator reaches the host as 10.0.2.2.
+            (timeout 150 ffmpeg -hide_banner -loglevel info -y -i "srt://0.0.0.0:9000?mode=listener&latency=200000" -t 12 -c copy received.ts > listener.log 2>&1; echo "listener exit $?" >> listener.log) &
+            sleep 2
+            adb install -g -r SRT-Camera-debug.apk
+            adb logcat -c
+            adb shell am start -n com.freeffmpegfriday.srtcamera/.MainActivity --es srt_host 10.0.2.2 --ei srt_port 9000 --ei srt_latency 200 --es resolution 1280x720 --ez autostart true
+            for i in $(seq 1 60); do [ -s received.ts ] && break; sleep 2; done
+            sleep 8
+            adb exec-out screencap -p > live.png
+            for i in $(seq 1 60); do grep -q "listener exit" listener.log && break; sleep 2; done
+            adb logcat -d > logcat.txt || true
+            cat listener.log
+            ffprobe -hide_banner -v error -show_entries stream=codec_type,codec_name,width,height -of compact received.ts | tee probe.txt
+            grep -q "codec_name=h264" probe.txt
+            grep -q "codec_name=aac" probe.txt
+            echo "Emulator stream received: H.264 + AAC"
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-test
+          path: |
+            live.png
+            listener.log
+            probe.txt
+            logcat.txt
+            received.ts
+          if-no-files-found: ignore

@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -80,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     private var liveSinceMs = 0L
     private var micMuted = false
     private var lastStats = ""
+    /** Debug builds only: go live as soon as the camera is ready (used by the CI test). */
+    private var autoStart = false
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -110,6 +113,7 @@ class MainActivity : AppCompatActivity() {
             if (wantLive) toast("Stop streaming to change settings") else showSettings()
         }
 
+        applyTestExtras()
         showOffline()
         startTicker()
 
@@ -176,6 +180,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 applyConfig(s)
                 b.preview.setVideoSourceProvider(s)
+                if (autoStart) {
+                    autoStart = false
+                    goLive()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -496,6 +504,23 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /**
+     * Debug builds accept the destination from the launch intent, so CI can run
+     * `adb shell am start -n ... --es srt_host 10.0.2.2 --ei srt_port 9000 --ez autostart true`.
+     */
+    private fun applyTestExtras() {
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val extras = intent?.extras ?: return
+        if (!debuggable || !extras.containsKey("srt_host")) return
+        settings.host = extras.getString("srt_host") ?: return
+        settings.port = extras.getInt("srt_port", settings.port)
+        extras.getString("srt_streamid")?.let { settings.streamId = it }
+        extras.getString("srt_passphrase")?.let { settings.passphrase = it }
+        if (extras.containsKey("srt_latency")) settings.latencyMs = extras.getInt("srt_latency")
+        extras.getString("resolution")?.let { settings.resolution = it }
+        autoStart = extras.getBoolean("autostart", false)
     }
 
     // ---------------------------------------------------------------- settings dialog
