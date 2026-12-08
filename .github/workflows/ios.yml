@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
+        shell: bash   # adds -o pipefail, so "xcodebuild | tail" still fails on errors
         working-directory: mobile/ios
     steps:
       - uses: actions/checkout@v4

@@ -70,7 +70,7 @@ final class Streamer: ObservableObject {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
         } catch {
             print("Audio session: \(error)")
@@ -241,7 +241,8 @@ final class Streamer: ObservableObject {
                 stalled = delta == 0 ? stalled + 1 : 0
                 let mbps = Double(delta) * 8 / 1_000_000
                 stats = String(format: "%.2f Mbps · lost %d · resent %d", mbps, perf.pktSndLossTotal, perf.pktRetransTotal)
-                if stalled >= 5 || !(await conn.connected) {
+                let isConnected = await conn.connected
+                if stalled >= 5 || !isConnected {
                     connectionProblem("Connection lost")
                     return
                 }
