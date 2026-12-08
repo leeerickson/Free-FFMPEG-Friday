@@ -67,10 +67,11 @@ jobs:
             -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath build \
             -clonedSourcePackagesDirPath spm CODE_SIGNING_ALLOWED=NO build | tail -20
 
-      - name: Install FFmpeg (with SRT)
+      - name: Install the SRT tools and FFmpeg
         run: |
-          brew install ffmpeg >/dev/null
-          ffmpeg -hide_banner -protocols | grep -w srt
+          # Homebrew's FFmpeg has no SRT, so srt-live-transmit receives and ffprobe checks.
+          brew install srt ffmpeg >/dev/null
+          which srt-live-transmit ffprobe
 
       - name: Stream a test pattern from the Simulator to an FFmpeg SRT listener
         run: |
@@ -79,15 +80,16 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/SRTCamera.app
-          (timeout 120 ffmpeg -hide_banner -y -i "srt://127.0.0.1:9000?mode=listener&latency=200000" -t 12 -c copy received.ts > listener.log 2>&1; echo "listener exit $?" >> listener.log) &
+          (timeout 40 srt-live-transmit -v "srt://:9000?mode=listener&latency=200" file://con > received.ts 2> listener.log; echo "listener exit $?" >> listener.log) &
           sleep 2
           xcrun simctl launch "$UDID" com.freeffmpegfriday.srtcamera -testSignal YES -srtHost 127.0.0.1 -srtPort 9000 -srtLatency 200 -autostart YES
-          for i in $(seq 1 60); do [ -s received.ts ] && break; sleep 2; done
+          for i in $(seq 1 30); do [ -s received.ts ] && break; sleep 1; done
           sleep 6
           xcrun simctl io "$UDID" screenshot live.png || true
-          for i in $(seq 1 60); do grep -q "listener exit" listener.log && break; sleep 2; done
+          for i in $(seq 1 60); do grep -q "listener exit" listener.log && break; sleep 1; done
+          ls -l received.ts
           cat listener.log
-          ffprobe -hide_banner -v error -show_entries stream=codec_type,codec_name,width,height -of compact received.ts | tee probe.txt
+          ffprobe -hide_banner -v error -show_entries stream=codec_type,codec_name,width,height:format=duration -of compact received.ts | tee probe.txt
           grep -q "codec_name=h264" probe.txt
           grep -q "codec_name=aac" probe.txt
           echo "Simulator stream received: H.264 + AAC"
