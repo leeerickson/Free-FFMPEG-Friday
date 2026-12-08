@@ -853,6 +853,28 @@ def preview_output_args(size, fps=6):
             "-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
 
 
+_INPUT_QUEUE_OK = {}
+
+
+def input_queue_args(ff):
+    """A bigger input queue for capture devices, if this FFmpeg accepts it as an input option.
+
+    FFmpeg 9.1 no longer does (it rejects "-thread_queue_size" before an input), so ask the
+    FFmpeg in use once and remember the answer.
+    """
+    ff = ff or "ffmpeg"
+    if ff not in _INPUT_QUEUE_OK:
+        try:
+            r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-thread_queue_size", "8",
+                                "-f", "lavfi", "-i", "nullsrc=d=0.04", "-f", "null", "-"],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
+                               creationflags=NO_WINDOW)
+            _INPUT_QUEUE_OK[ff] = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return []  # can't run FFmpeg right now; leave the option out and ask again next time
+    return ["-thread_queue_size", "1024"] if _INPUT_QUEUE_OK[ff] else []
+
+
 def use_srt_stats(s):
     return bool(s.get("srt_stats") and s.get("srt_lib"))
 
@@ -873,13 +895,13 @@ def build_command(s, video, audio, mask_secrets=False, stream=True, preview=None
     combined = bool(audio and video["type"] == "dshow_video" and audio["type"] == "dshow_audio"
                     and audio["name"] == video["name"])
     if combined:  # a USB capture card's own audio: open video and audio as one DirectShow device
-        cmd += ["-thread_queue_size", "1024", "-f", "dshow", "-rtbufsize", "256M",
+        cmd += input_queue_args(s["ffmpeg"]) + ["-f", "dshow", "-rtbufsize", "256M",
                 "-i", f"video={video['name']}:audio={audio['name']}"]
         amap = "0:a:0"
     else:
-        cmd += ["-thread_queue_size", "1024"] + video_input_args(video, s)
+        cmd += input_queue_args(s["ffmpeg"]) + video_input_args(video, s)
         if audio:
-            cmd += ["-thread_queue_size", "1024"] + audio_input_args(audio)
+            cmd += input_queue_args(s["ffmpeg"]) + audio_input_args(audio)
         amap = "1:a:0"
 
     if not stream:
