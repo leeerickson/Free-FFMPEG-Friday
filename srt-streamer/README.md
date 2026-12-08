@@ -4,7 +4,7 @@ A desktop app that captures a screen or camera plus an audio source with FFmpeg 
 
 ![SRT Streamer](assets/screenshot.png)
 
-Want to stream from a phone instead? See the Android app, [SRT Camera](../mobile/android/README.md).
+Want to stream from a phone instead? See SRT Camera for [Android](../mobile/android/README.md) and [iPhone](../mobile/ios/README.md).
 
 ## Download (Windows)
 

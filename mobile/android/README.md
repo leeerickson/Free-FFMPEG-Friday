@@ -41,4 +41,6 @@ cd mobile/android
 
 Release builds are signed with the debug key unless `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` are set.
 
+An iPhone version is in [`mobile/ios`](../ios/README.md).
+
 Built with [StreamPack](https://github.com/ThibaultBee/StreamPack) (Apache-2.0).
