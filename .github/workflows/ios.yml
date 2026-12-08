@@ -68,7 +68,7 @@ jobs:
         run: |
           xcodebuild -project SRTCamera.xcodeproj -scheme SRTCamera -configuration Debug \
             -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath build \
-            -clonedSourcePackagesDirPath spm CODE_SIGNING_ALLOWED=NO build | tail -20
+            -clonedSourcePackagesDirPath spm ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build | tail -20
 
       - name: Install the SRT tools and FFmpeg
         run: |
