@@ -1,0 +1,105 @@
+name: SRT Camera (iOS)
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "mobile/ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "mobile/ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build IPA + Simulator test (test pattern → SRT → FFmpeg)
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project SRTCamera.xcodeproj -resolvePackageDependencies -clonedSourcePackagesDirPath spm
+
+      - name: Build for iPhone (unsigned IPA)
+        run: |
+          xcodebuild -project SRTCamera.xcodeproj -scheme SRTCamera -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath build \
+            -clonedSourcePackagesDirPath spm \
+            MARKETING_VERSION="1.0.${{ github.run_number }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
+          mkdir -p Payload ../../out
+          cp -R build/Build/Products/Release-iphoneos/SRTCamera.app Payload/
+          zip -qry ../../out/SRT-Camera-unsigned.ipa Payload
+          ls -l ../../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SRT-Camera-iOS-unsigned-ipa
+          path: out/SRT-Camera-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Build for the Simulator
+        run: |
+          xcodebuild -project SRTCamera.xcodeproj -scheme SRTCamera -configuration Debug \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath build \
+            -clonedSourcePackagesDirPath spm CODE_SIGNING_ALLOWED=NO build | tail -20
+
+      - name: Install FFmpeg (with SRT)
+        run: |
+          brew install ffmpeg >/dev/null
+          ffmpeg -hide_banner -protocols | grep -w srt
+
+      - name: Stream a test pattern from the Simulator to an FFmpeg SRT listener
+        run: |
+          set -x
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][0])")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/SRTCamera.app
+          (timeout 120 ffmpeg -hide_banner -y -i "srt://127.0.0.1:9000?mode=listener&latency=200000" -t 12 -c copy received.ts > listener.log 2>&1; echo "listener exit $?" >> listener.log) &
+          sleep 2
+          xcrun simctl launch "$UDID" com.freeffmpegfriday.srtcamera -testSignal YES -srtHost 127.0.0.1 -srtPort 9000 -srtLatency 200 -autostart YES
+          for i in $(seq 1 60); do [ -s received.ts ] && break; sleep 2; done
+          sleep 6
+          xcrun simctl io "$UDID" screenshot live.png || true
+          for i in $(seq 1 60); do grep -q "listener exit" listener.log && break; sleep 2; done
+          cat listener.log
+          ffprobe -hide_banner -v error -show_entries stream=codec_type,codec_name,width,height -of compact received.ts | tee probe.txt
+          grep -q "codec_name=h264" probe.txt
+          grep -q "codec_name=aac" probe.txt
+          echo "Simulator stream received: H.264 + AAC"
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-test
+          path: |
+            mobile/ios/live.png
+            mobile/ios/listener.log
+            mobile/ios/probe.txt
+            mobile/ios/received.ts
+          if-no-files-found: ignore
